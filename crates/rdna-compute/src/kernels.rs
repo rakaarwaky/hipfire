@@ -1553,6 +1553,10 @@ pub const MOE_TOPK_RENORM_K8_BATCHED_SRC: &str =
 /// expert-pointers table. hipGraph-capture-safe replacement for the
 /// kernarg-pointer variant.
 pub const GEMV_HFQ4G256_MOE_GATE_UP_INDEXED_SRC: &str = concat!(
+    // gfx1151 product: current-toolchain private0-capable occupancy dial.
+    "#if defined(__gfx1151__)\n",
+    "#define HIPFIRE_MOE_GATE_UP_MIN_BLOCKS 12\n",
+    "#endif\n",
     "#define HIPFIRE_GFX12_WEIGHT_CACHE_ELIGIBLE 1\n",
     include_str!("../../../kernels/src/gfx12_weight_cache_policy.inc"),
     include_str!("../../../kernels/src/gemv_hfq4g256_moe_gate_up_indexed.hip")
@@ -1892,6 +1896,21 @@ pub const GEMV_HFQ4G256_MOE_DOWN_K8_INDEXED_BATCHED_EXPANDED_SRC: &str = concat!
     include_str!("../../../kernels/src/gfx12_weight_cache_policy.inc"),
     include_str!("../../../kernels/src/gemv_hfq4g256_moe_down_k8_indexed_batched_expanded.hip")
 );
+
+/// Nine-path fused MoE gate_up (routed k=8, decode T=1): one CTA stages the
+/// activation into LDS once and all 8 routed-expert warps share it, replacing
+/// the per-(row,krank) x restaging of `gemv_hfq4g256_moe_gate_up_k8_indexed`.
+/// Byte-exact per-row math with the indexed kernel. See kernel header.
+pub const GEMV_HFQ4G256_MOE_NINEPATH_D3_SRC: &str =
+    include_str!("../../../kernels/src/gemv_hfq4g256_moe_ninepath_d3.hip");
+
+/// Nine-path fused MoE down + weighted combine (routed k=8, decode T=1):
+/// folds the expanded [8 × down_m] intermediate into LDS (never written to
+/// global) and applies the weighted k-ordered fold in the same kernel,
+/// replacing the expanded down GEMV + `moe_down_combine_k8_batched` pair.
+/// Byte-exact with that pair at down_k=512. See kernel header.
+pub const GEMV_HFQ4G256_MOE_NINEPATH_D4_SRC: &str =
+    include_str!("../../../kernels/src/gemv_hfq4g256_moe_ninepath_d4.hip");
 /// Exact gfx1151 temporal-buffer candidate for the K=512 routed down stream.
 /// The kernel ABI, four-row mapping, reduction tree, and launch geometry stay
 /// unchanged; only weight addressing is lowered differently.
@@ -1958,22 +1977,20 @@ pub const GEMV_HFQ4G256_MOE_DOWN_K8_INDEXED_BATCHED_EXPANDED_ROW2_CLUSTERED_GFX1
 /// gfx1151 K=512 eight-row schedule. One wave amortizes each activation load
 /// across eight output rows, targeting the APU's bandwidth ceiling without
 /// changing the routed-down ABI or any other architecture's code object.
-pub const GEMV_HFQ4G256_MOE_DOWN_K8_INDEXED_BATCHED_EXPANDED_ROW8_GFX1151_SRC: &str =
-    include_str!(
-        "../../../kernels/src/gemv_hfq4g256_moe_down_k8_indexed_batched_expanded_row8.gfx1151.hip"
-    );
+pub const GEMV_HFQ4G256_MOE_DOWN_K8_INDEXED_BATCHED_EXPANDED_ROW8_GFX1151_SRC: &str = include_str!(
+    "../../../kernels/src/gemv_hfq4g256_moe_down_k8_indexed_batched_expanded_row8.gfx1151.hip"
+);
 
 /// Radiowave gfx1100 cache-policy probe for the atomic-free MoE down stream.
 /// Keep this replay-visible and opt-in until exact-shadow and product-level
 /// certification establish whether SLC helps this access pattern.
-pub const GEMV_HFQ4G256_MOE_DOWN_K8_INDEXED_BATCHED_EXPANDED_CPOL_SLC_GFX1100_SRC: &str =
-    concat!(
-        "#define HIPFIRE_WEIGHT_CPOL_AUX 2\n",
-        "#define HIPFIRE_MOE_DOWN_KERNEL gemv_hfq4g256_moe_down_k8_indexed_batched_expanded_cpol_slc\n",
-        "#define HIPFIRE_GFX12_WEIGHT_CACHE_ELIGIBLE 1\n",
-        include_str!("../../../kernels/src/gfx12_weight_cache_policy.inc"),
-        include_str!("../../../kernels/src/gemv_hfq4g256_moe_down_k8_indexed_batched_expanded.hip")
-    );
+pub const GEMV_HFQ4G256_MOE_DOWN_K8_INDEXED_BATCHED_EXPANDED_CPOL_SLC_GFX1100_SRC: &str = concat!(
+    "#define HIPFIRE_WEIGHT_CPOL_AUX 2\n",
+    "#define HIPFIRE_MOE_DOWN_KERNEL gemv_hfq4g256_moe_down_k8_indexed_batched_expanded_cpol_slc\n",
+    "#define HIPFIRE_GFX12_WEIGHT_CACHE_ELIGIBLE 1\n",
+    include_str!("../../../kernels/src/gfx12_weight_cache_policy.inc"),
+    include_str!("../../../kernels/src/gemv_hfq4g256_moe_down_k8_indexed_batched_expanded.hip")
+);
 
 /// gfx1100 expert-wave-preserving down+combine experiment. Every workgroup
 /// still computes one expert rank; the last arriving rank for each four-row
@@ -2403,6 +2420,9 @@ pub const GEMM_Q8_0_WMMA_4W_SRC: &str = include_str!("../../../kernels/src/gemm_
 /// at ~2x. Y[N,M] = X[N,K] @ W[M,K]^T. Requires M%64==0, N%64==0, K%128==0.
 pub const GEMM_Q8_0_MMQ_4W_GFX1151_SRC: &str =
     include_str!("../../../kernels/src/gemm_q8_0_mmq_4w.gfx1151.hip");
+
+/// Exact-gfx1030 sdot4 MMQ probe for Q8_0 weights. This source is exposed to
+/// the dedicated channel test only; production dispatch remains unchanged.
 pub const GEMM_Q8_0_MMQ_GFX1030_SRC: &str =
     include_str!("../../../kernels/src/gemm_q8_0_mmq.gfx1030.hip");
 
@@ -3829,6 +3849,17 @@ pub const ATTENTION_Q8_0_KV_SRC: &str = include_str!("../../../kernels/src/atten
 pub const ATTENTION_Q8_0_KV_BATCHED_SRC: &str =
     include_str!("../../../kernels/src/attention_q8_0_kv_batched.hip");
 
+/// Query-tiled Q8_0 flash prefill attention. LDS depends only on BR/BC,
+/// never on context length, so one kernel serves every sequence length.
+pub const ATTENTION_Q8_0_FLASH_PREFILL_SRC: &str =
+    include_str!("../../../kernels/src/attention_q8_0_flash_prefill.hip");
+
+/// WMMA (matrix-core) variant of ATTENTION_Q8_0_FLASH_PREFILL_SRC. Same
+/// algorithm; QK^T and P·V run on RDNA3 wave32 matrix cores, and the Q8
+/// dequant is amortised 16x by the 16x16x16 fragment layout.
+pub const ATTENTION_Q8_0_FLASH_PREFILL_WMMA_SRC: &str =
+    include_str!("../../../kernels/src/attention_q8_0_flash_prefill_wmma.hip");
+
 /// Phase-timed variant of ATTENTION_Q8_0_KV_SRC. Functionally equivalent
 /// to the baseline kernel but instrumented with wall_clock64() around each
 /// of the 3 internal phases (QK^T, softmax, V-weighted-sum). Writes per-head
@@ -3859,9 +3890,8 @@ pub const ATTENTION_FLASH_Q8_0_REDUCE_SRC: &str =
 /// gfx1100-only Qwen attention reduce/gate/MQ epilogue. Kept in a separate
 /// translation unit so its dormant body cannot perturb portable/gfx12 reducer
 /// codegen.
-pub const ATTENTION_FLASH_Q8_0_REDUCE_GATED_MQ_ROTATE_GFX1100_SRC: &str = include_str!(
-    "../../../kernels/src/attention_flash_q8_0_reduce_gated_mq_rotate.gfx1100.hip"
-);
+pub const ATTENTION_FLASH_Q8_0_REDUCE_GATED_MQ_ROTATE_GFX1100_SRC: &str =
+    include_str!("../../../kernels/src/attention_flash_q8_0_reduce_gated_mq_rotate.gfx1100.hip");
 pub const ATTENTION_FLASH_Q8_0_REDUCE_GATED_MQ_ROTATE_GFX1151_SRC: &str = concat!(
     "#define HIPFIRE_ATTENTION_REDUCE_GATED_MQ_KERNEL attention_flash_q8_0_reduce_gated_mq_rotate_gfx1151\n",
     include_str!("../../../kernels/src/attention_flash_q8_0_reduce_gated_mq_rotate.gfx1100.hip")
@@ -3911,6 +3941,8 @@ pub const ATTENTION_FLASH_ASYM2_TILE_BATCHED_SRC: &str =
     include_str!("../../../kernels/src/attention_flash_asym2_tile_batched.hip");
 pub const ATTENTION_FLASH_Q8_0_TILE_BATCHED_SRC: &str =
     include_str!("../../../kernels/src/attention_flash_q8_0_tile_batched.hip");
+pub const ATTENTION_FLASH_Q8_0_M4_TILE_BATCHED_SRC: &str =
+    include_str!("../../../kernels/src/attention_flash_q8_0_m4_tile_batched.hip");
 pub const ATTENTION_FLASH_ASYM_REDUCE_BATCHED_SRC: &str =
     include_str!("../../../kernels/src/attention_flash_asym_reduce_batched.hip");
 
@@ -4852,10 +4884,8 @@ pub const GEMM_MQ2G256_LLOYD_MOE_GROUPED_WMMA_4W_K2_SRC: &str =
 /// layout + trailing x_src_rows).
 pub const GEMM_MQ2G256_LLOYD_MOE_GROUPED_MMQ_GFX1151_SRC: &str =
     include_str!("../../../kernels/src/gemm_mq2g256_lloyd_moe_grouped_mmq.gfx1151.hip");
-/// i8 sdot4 MMQ MoE grouped-GEMM for MQ2-Lloyd weights on gfx1030 (RDNA2).
-/// Same kernarg contract as the gfx1151 i8-WMMA twin; inner product uses
-/// `__builtin_amdgcn_sdot4` instead of WMMA. Weight-reuse thread map:
-/// each thread owns one output row × 8 slots; B is wave-shuffled.
+/// Exact-gfx1030 sdot4 MMQ probe for MQ2-Lloyd grouped GEMM. Production MoE
+/// dispatch does not reference this source.
 pub const GEMM_MQ2G256_LLOYD_MOE_GROUPED_MMQ_GFX1030_SRC: &str =
     include_str!("../../../kernels/src/gemm_mq2g256_lloyd_moe_grouped_mmq.gfx1030.hip");
 pub const GEMM_MQ3G256_LLOYD_MOE_GROUPED_MMQ_GFX1151_SRC: &str =
@@ -5309,7 +5339,7 @@ mod dispatch_tests {
     ];
 
     fn make_caps(arch: &str) -> ArchCaps {
-        ArchCaps::new(arch, Arc::new(FeatureFlags::from_env_for_test(arch)))
+        ArchCaps::new(arch, Arc::new(FeatureFlags::for_test(arch)))
     }
 
     #[test]
@@ -5337,22 +5367,19 @@ mod dispatch_tests {
     #[test]
     fn qwen2_bias_symbols_are_isolated_from_existing_qkv_modules() {
         assert!(!FUSED_QKV_HFQ4G256_SRC.contains("#define HIPFIRE_QKV_WITH_BIAS 1"));
-        assert!(FUSED_QKV_HFQ4G256_QWEN2_BIAS_SRC
-            .contains("fused_qkv_hfq4g256_qwen2_bias"));
+        assert!(FUSED_QKV_HFQ4G256_QWEN2_BIAS_SRC.contains("fused_qkv_hfq4g256_qwen2_bias"));
         assert!(FUSED_QKV_Q4K_QWEN2_BIAS_SRC.contains("fused_qkv_q4k_qwen2_bias"));
         assert!(FUSED_QKV_Q8_0_QWEN2_BIAS_SRC.contains("fused_qkv_q8_0_qwen2_bias"));
 
         for arch in ["gfx1030", "gfx1100", "gfx1151", "gfx1201"] {
             let caps = make_caps(arch);
             let (_, old_mq4) = fused_qkv_mq4g256_lloyd_for_arch(&caps, false);
-            let (mq4_src, bias_mq4) =
-                fused_qkv_mq4g256_lloyd_qwen2_bias_for_arch(&caps, false);
+            let (mq4_src, bias_mq4) = fused_qkv_mq4g256_lloyd_qwen2_bias_for_arch(&caps, false);
             assert_ne!(old_mq4, bias_mq4);
             assert!(mq4_src.contains("#define HIPFIRE_QKV_WITH_BIAS 1"));
 
             let (_, old_mq3) = fused_qkv_mq3g256_lloyd_for_arch(&caps, false);
-            let (mq3_src, bias_mq3) =
-                fused_qkv_mq3g256_lloyd_qwen2_bias_for_arch(&caps, false);
+            let (mq3_src, bias_mq3) = fused_qkv_mq3g256_lloyd_qwen2_bias_for_arch(&caps, false);
             assert_ne!(old_mq3, bias_mq3);
             assert!(mq3_src.contains("#define HIPFIRE_QKV_WITH_BIAS 1"));
         }
