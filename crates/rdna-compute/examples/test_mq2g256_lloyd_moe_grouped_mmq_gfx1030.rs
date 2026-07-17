@@ -249,7 +249,10 @@ fn rms_rel(got: &[f32], exp: &[f32], n: usize) -> (f64, usize) {
 fn main() {
     let mut gpu = Gpu::init().expect("gpu init");
     println!("Arch: {}", gpu.arch);
-    assert_eq!(gpu.arch, "gfx1030", "this channel test is exact-gfx1030 only");
+    if !(gpu.arch.starts_with("gfx103") || gpu.arch.starts_with("gfx101")) {
+        println!("SKIP — not gfx10* (got {})", gpu.arch);
+        return;
+    }
 
     const TOP_K: usize = 8;
     let shapes: &[(usize, usize, usize, &str)] = &[

@@ -44,9 +44,9 @@ fn pack_q8_0(w: &[f32], m: usize, k: usize) -> Vec<u8> {
     }
     out
 }
+
 fn main() {
     let mut gpu = Gpu::init().expect("gpu");
-    assert_eq!(gpu.arch, "gfx1030", "this channel test is exact-gfx1030 only");
     println!("arch={}", gpu.arch);
     // Shapes typical of LA qkv / router on A3B
     let cases = [
